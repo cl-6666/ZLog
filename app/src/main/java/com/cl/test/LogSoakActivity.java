@@ -25,8 +25,7 @@ public class LogSoakActivity extends AppCompatActivity {
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
-            render();
-            if (currentRun != null && !currentRun.isFinished()) {
+            if (render()) {
                 handler.postDelayed(this, 1000);
             }
         }
@@ -98,7 +97,7 @@ public class LogSoakActivity extends AppCompatActivity {
         refresh.run();
     }
 
-    private void render() {
+    private boolean render() {
         LogSoakRun run = currentRun;
         boolean finished = run != null && run.isFinished();
         boolean active = run != null && !finished;
@@ -110,7 +109,7 @@ public class LogSoakActivity extends AppCompatActivity {
         if (run == null) {
             renderResults(0, LogSequenceVerifier.Report.EMPTY, LogSequenceVerifier.Report.EMPTY,
                     false, 0);
-            return;
+            return false;
         }
 
         long submitted = run.submitted();
@@ -120,12 +119,13 @@ public class LogSoakActivity extends AppCompatActivity {
         controls.status.setText(status(run, finished, passed));
         controls.elapsedTime.setText(DateUtils.formatElapsedTime(run.elapsedMillis() / 1000));
         renderResults(submitted, internal, external, finished, run.p99Micros());
-        String paths = getString(R.string.log_soak_paths, run.internal.file.getAbsolutePath(),
-                run.external.file.getAbsolutePath());
+        String paths = getString(R.string.log_soak_paths, run.internal.directory.getAbsolutePath(),
+                run.external.directory.getAbsolutePath());
         if (!paths.contentEquals(binding.results.logPath.getText())) {
             binding.results.logPath.setText(paths);
             binding.results.logPath.setVisibility(View.VISIBLE);
         }
+        return active;
     }
 
     private void renderResults(long submitted, LogSequenceVerifier.Report internal,
@@ -174,7 +174,6 @@ public class LogSoakActivity extends AppCompatActivity {
         switch (reason) {
             case USER: return R.string.log_soak_stopped_by_user;
             case PAGE_CLOSED: return R.string.log_soak_page_closed;
-            case STORAGE_LIMIT: return R.string.log_soak_storage_limit;
             case LOW_SPACE: return R.string.log_soak_low_space;
             default: return R.string.log_soak_error;
         }

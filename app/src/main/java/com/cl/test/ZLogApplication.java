@@ -26,6 +26,8 @@ import java.io.File;
  */
 public class ZLogApplication extends Application {
 
+    static final long FILE_LOG_RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000;
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -81,7 +83,7 @@ public class ZLogApplication extends Application {
         FilePrinter filePrinter = new FilePrinter.Builder(getLogDir())
                 .fileNameGenerator(new DateFileNameGenerator())
                 .backupStrategy(new NeverBackupStrategy())
-                .cleanStrategy(new FileLastModifiedCleanStrategy(7 * 24 * 60 * 60 * 1000L)) // 7天
+                .cleanStrategy(new FileLastModifiedCleanStrategy(FILE_LOG_RETENTION_MILLIS))
                 .flattener(new com.cl.zlog.flattener.DefaultFlattener())
                 .build();
 

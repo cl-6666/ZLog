@@ -6,7 +6,9 @@ import com.cl.zlog.ZLog;
 import com.cl.zlog.flattener.PatternFlattener;
 import com.cl.zlog.printer.file.FilePrinter;
 import com.cl.zlog.printer.file.backup.NeverBackupStrategy;
-import com.cl.zlog.printer.file.naming.ChangelessFileNameGenerator;
+import com.cl.zlog.printer.file.clean.FileLastModifiedCleanStrategy;
+import com.cl.zlog.printer.file.naming.DateFileNameGenerator;
+import com.cl.zlog.printer.file.naming.FileNameGenerator;
 
 import java.io.File;
 import java.io.IOException;
@@ -15,19 +17,18 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 final class LogSoakRun {
     static final String RECORD_PATTERN = "{d yyyy-MM-dd HH:mm:ss.SSS Z}\t{m}";
     private static final String LOG_TAG = "LOG-SOAK";
-    private static final String RECORD_FILE = "records.log";
-    private static final long MAX_TEST_BYTES = 256L * 1024 * 1024;
     private static final long MIN_FREE_BYTES = 128L * 1024 * 1024;
     private static final long CHECK_INTERVAL_SECONDS = 2;
 
-    enum StopReason { USER, PAGE_CLOSED, STORAGE_LIMIT, LOW_SPACE, ERROR }
+    enum StopReason { USER, PAGE_CLOSED, LOW_SPACE, ERROR }
 
     static final class LogFile {
-        final File file;
+        final File directory;
         volatile LogSequenceVerifier.Report report = LogSequenceVerifier.Report.EMPTY;
 
         private final File root;
@@ -38,7 +39,7 @@ final class LogSoakRun {
         private LogFile(File root, String runId, String storage) {
             this.root = root;
             this.storage = storage;
-            file = new File(new File(root, runId), RECORD_FILE);
+            directory = new File(root, runId);
             verifier = new LogSequenceVerifier(runId);
         }
     }
@@ -47,6 +48,7 @@ final class LogSoakRun {
     final LogFile external;
 
     private final int rate;
+    private final Supplier<FileNameGenerator> fileNameGenerators;
     private final String runId = UUID.randomUUID().toString();
     private final long startedAt = System.nanoTime();
     private final CountDownLatch stopSignal = new CountDownLatch(1);
@@ -61,14 +63,21 @@ final class LogSoakRun {
     private volatile boolean outputsReady;
     private volatile boolean verificationFinished;
 
-    private LogSoakRun(File internalRoot, File externalRoot, int rate) {
+    private LogSoakRun(File internalRoot, File externalRoot, int rate,
+                       Supplier<FileNameGenerator> fileNameGenerators) {
         this.rate = rate;
+        this.fileNameGenerators = fileNameGenerators;
         internal = new LogFile(internalRoot, runId, "内部存储");
         external = new LogFile(externalRoot, runId, "外部存储");
     }
 
     static LogSoakRun start(File internalRoot, File externalRoot, int rate) {
-        LogSoakRun run = new LogSoakRun(internalRoot, externalRoot, rate);
+        return start(internalRoot, externalRoot, rate, DateFileNameGenerator::new);
+    }
+
+    static LogSoakRun start(File internalRoot, File externalRoot, int rate,
+                           Supplier<FileNameGenerator> fileNameGenerators) {
+        LogSoakRun run = new LogSoakRun(internalRoot, externalRoot, rate, fileNameGenerators);
         new Thread(run::produce, "LogSoak-Producer").start();
         new Thread(run::verify, "LogSoak-Verifier").start();
         return run;
@@ -171,9 +180,11 @@ final class LogSoakRun {
 
     private FilePrinter createPrinter(LogFile log) throws IOException {
         try {
-            return new FilePrinter.Builder(log.file.getParent())
-                    .fileNameGenerator(new ChangelessFileNameGenerator(RECORD_FILE))
+            return new FilePrinter.Builder(log.directory.getAbsolutePath())
+                    .fileNameGenerator(fileNameGenerators.get())
                     .backupStrategy(new NeverBackupStrategy())
+                    .cleanStrategy(new FileLastModifiedCleanStrategy(
+                            ZLogApplication.FILE_LOG_RETENTION_MILLIS))
                     .flattener((time, level, tag, message) -> message)
                     .build();
         } catch (RuntimeException e) {
@@ -185,11 +196,7 @@ final class LogSoakRun {
         String prefix = runId + '\t' + Thread.currentThread().getId() + '\t';
         PatternFlattener flattener = new PatternFlattener(RECORD_PATTERN);
         long interval = TimeUnit.SECONDS.toNanos(1) / rate;
-        for (int sequence = 1; stopReason() == null; sequence++) {
-            if (sequence > LogSequenceVerifier.MAX_SEQUENCE) {
-                stop(StopReason.STORAGE_LIMIT);
-                return;
-            }
+        for (long sequence = 1; stopReason() == null; sequence++) {
             String message = flattener.flatten(System.currentTimeMillis(), LogLevel.INFO, LOG_TAG,
                     prefix + sequence).toString();
             callStartedAt = elapsedNowMillis();
@@ -234,7 +241,7 @@ final class LogSoakRun {
             return;
         }
         try {
-            log.report = log.verifier.scan(log.file, finished);
+            log.report = log.verifier.scanDailyFiles(log.directory, finished);
             if (!finished && outputsReady && stopReason() == null) {
                 checkStorage(log);
             }
@@ -250,19 +257,6 @@ final class LogSoakRun {
         }
         if (log.root.getUsableSpace() < MIN_FREE_BYTES) {
             stop(StopReason.LOW_SPACE);
-            return;
-        }
-        File[] sessions = log.root.listFiles();
-        if (sessions == null) {
-            throw new IOException(log.storage + "无法读取测试目录");
-        }
-        long bytes = 0;
-        for (File session : sessions) {
-            bytes += new File(session, RECORD_FILE).length();
-            if (bytes >= MAX_TEST_BYTES) {
-                stop(StopReason.STORAGE_LIMIT);
-                return;
-            }
         }
     }
 
